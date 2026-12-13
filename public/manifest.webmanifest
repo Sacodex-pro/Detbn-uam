@@ -1,0 +1,37 @@
+{
+    "id": "/",
+    "name": "DETBN-UAM",
+    "short_name": "DETBN-UAM",
+    "description": "La plateforme numérique du Daïra DETBN-UAM.",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "portrait",
+    "background_color": "#064E3B",
+    "theme_color": "#064E3B",
+    "lang": "fr",
+    "categories": [
+        "education",
+        "social"
+    ],
+    "icons": [
+        {
+            "src": "/icons/icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "/icons/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "/icons/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}

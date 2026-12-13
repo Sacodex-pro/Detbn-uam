@@ -32,7 +32,6 @@ export function PublicHeader() {
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
-  // Masquer uniquement le bouton Connexion dans l'administration.
   const hideConnexion =
     pathname === "/administration" ||
     pathname.startsWith("/administration/");
@@ -82,7 +81,13 @@ export function PublicHeader() {
             : "border-transparent bg-white/90 backdrop-blur-sm"
           }`}
       >
-        <div className="mx-auto flex h-[76px] max-w-7xl items-center justify-between px-5 lg:px-8">
+        {/* Bande verte animée en haut */}
+        <div className="relative h-[7px] w-full overflow-hidden bg-[#064E3B]">
+          <div className="absolute inset-0 animate-[green-wave_4s_ease-in-out_infinite] bg-gradient-to-r from-[#064E3B] via-[#10B981] to-[#064E3B]" />
+          <div className="absolute inset-y-0 left-0 w-1/3 animate-[green-light_5s_ease-in-out_infinite] bg-gradient-to-r from-transparent via-[#D8B66A]/80 to-transparent blur-[2px]" />
+        </div>
+
+        <div className="mx-auto flex h-[136px] max-w-7xl items-end justify-between gap-3 px-5 pb-3 md:h-[76px] md:items-center md:pb-0 lg:px-8">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -270,6 +275,32 @@ export function PublicHeader() {
           </div>
         </aside>
       </div>
+
+      <style jsx global>{`
+        @keyframes green-wave {
+          0% {
+            transform: translateX(-70%);
+            opacity: 0.7;
+          }
+          50% {
+            transform: translateX(0%);
+            opacity: 1;
+          }
+          100% {
+            transform: translateX(70%);
+            opacity: 0.7;
+          }
+        }
+
+        @keyframes green-light {
+          0% {
+            transform: translateX(-120%);
+          }
+          100% {
+            transform: translateX(420%);
+          }
+        }
+      `}</style>
     </>
   );
 }

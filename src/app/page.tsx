@@ -37,21 +37,26 @@ export default function Home() {
         <section className="relative overflow-hidden">
           <div className="pointer-events-none absolute inset-0">
             <div className="absolute -left-20 -top-20 h-72 w-72 rounded-full bg-[#064E3B]/[0.05] blur-3xl animate-[float_8s_ease-in-out_infinite]" />
+
             <div className="absolute -bottom-16 right-0 h-80 w-80 rounded-full bg-[#C9A45C]/[0.10] blur-3xl animate-[float_10s_ease-in-out_infinite_reverse]" />
+
             <div className="absolute left-1/2 top-1/3 h-40 w-40 -translate-x-1/2 rounded-full bg-emerald-200/20 blur-2xl animate-[pulse-soft_5s_ease-in-out_infinite]" />
+
             <div
               className="absolute inset-0 opacity-[0.035]"
               style={{
-                backgroundImage: "radial-gradient(circle at 1px 1px, #064E3B 1px, transparent 0)",
+                backgroundImage:
+                  "radial-gradient(circle at 1px 1px, #064E3B 1px, transparent 0)",
                 backgroundSize: "28px 28px",
               }}
             />
           </div>
 
-          <div className="relative mx-auto flex min-h-[calc(100svh-76px)] max-w-7xl flex-col items-center justify-center px-5 py-16 text-center lg:px-8">
+          <div className="relative mx-auto flex min-h-[calc(100svh-143px)] max-w-7xl flex-col items-center justify-center px-5 py-16 text-center md:min-h-[calc(100svh-76px)] lg:px-8">
             <div className="inline-flex items-center gap-2 rounded-full border border-[#DCE7E1] bg-white/80 px-4 py-2 shadow-sm backdrop-blur animate-[fade-up_0.7s_ease-out_both]">
               <span className="h-2 w-2 rounded-full bg-[#C9A45C] animate-pulse" />
-              <span className="text-xs font-semibold tracking-[1.2px] text-[#064E3B] uppercase">
+
+              <span className="text-xs font-semibold uppercase tracking-[1.2px] text-[#064E3B]">
                 Communauté DETBN-UAM
               </span>
             </div>
@@ -68,7 +73,10 @@ export default function Home() {
               Le Daïra,{" "}
               <span className="relative inline-block text-[#064E3B]">
                 uni
-                <span className="absolute -bottom-1 left-0 h-[10px] w-full rounded-full bg-[#C9A45C]/25" aria-hidden="true" />
+                <span
+                  className="absolute -bottom-1 left-0 h-[10px] w-full rounded-full bg-[#C9A45C]/25"
+                  aria-hidden="true"
+                />
               </span>
               .
             </h1>
@@ -78,11 +86,24 @@ export default function Home() {
             </p>
 
             <div className="mt-9 flex flex-col items-center gap-3 sm:flex-row animate-[fade-up_0.9s_ease-out_0.4s_both]">
-              <Link href="/inscription" className={buttonClasses({ variant: "primary", size: "lg" })}>
+              <Link
+                href="/inscription"
+                className={buttonClasses({
+                  variant: "primary",
+                  size: "lg",
+                })}
+              >
                 Rejoindre l&apos;espace
                 <ArrowRight size={18} aria-hidden="true" />
               </Link>
-              <Link href="/connexion" className={buttonClasses({ variant: "secondary", size: "lg" })}>
+
+              <Link
+                href="/connexion"
+                className={buttonClasses({
+                  variant: "secondary",
+                  size: "lg",
+                })}
+              >
                 Se connecter
               </Link>
             </div>
@@ -90,6 +111,7 @@ export default function Home() {
             <div className="mt-14 grid w-full max-w-3xl grid-cols-3 gap-3 sm:grid-cols-6 animate-[fade-up_1s_ease-out_0.55s_both]">
               {quickLinks.map((item) => {
                 const Icon = item.icon;
+
                 return (
                   <Link
                     key={item.href}
@@ -99,6 +121,7 @@ export default function Home() {
                     <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-[#064E3B] transition-colors duration-300 group-hover:bg-[#064E3B] group-hover:text-white">
                       <Icon size={20} aria-hidden="true" />
                     </span>
+
                     <span className="text-[11px] font-semibold leading-tight text-[#52625C] group-hover:text-[#064E3B] sm:text-xs">
                       {item.label}
                     </span>

@@ -272,7 +272,7 @@ export function DashboardShell({
       <div>
         {/* BARRE SUPÉRIEURE */}
         <header className="sticky top-0 z-30 border-b border-[#E5EBE7] bg-white/95 backdrop-blur-md">
-          <div className="relative top-3 flex h-[76px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+          <div className="flex h-[136px] items-end justify-between gap-3 px-4 pb-3 sm:h-[76px] sm:items-center sm:pb-0 sm:px-6 lg:px-8">
             {/* Gauche */}
             <div className="flex min-w-0 items-center gap-3">
               {/* Bouton d'ouverture du menu */}
