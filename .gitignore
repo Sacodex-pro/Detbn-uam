@@ -42,3 +42,5 @@ next-env.d.ts
 
 # generated audio cache
 public/audio/xassidas/*.wav
+.vercel
+.env*

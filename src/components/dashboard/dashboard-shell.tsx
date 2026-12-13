@@ -94,19 +94,17 @@ function NavLinks({
                   <Link
                     href={item.href}
                     onClick={onNavigate}
-                    className={`group flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium transition-all duration-200 ${
-                      active
+                    className={`group flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium transition-all duration-200 ${active
                         ? "bg-white/10 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]"
                         : "text-emerald-100/75 hover:bg-white/8 hover:text-white"
-                    }`}
+                      }`}
                     aria-current={active ? "page" : undefined}
                   >
                     <span
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all ${
-                        active
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all ${active
                           ? "bg-[#D8B66A]/20 text-[#E7C77E]"
                           : "bg-white/5 text-emerald-100/60 group-hover:bg-white/10 group-hover:text-[#E7C77E]"
-                      }`}
+                        }`}
                     >
                       <Icon size={19} aria-hidden="true" />
                     </span>
@@ -115,11 +113,10 @@ function NavLinks({
 
                     <ChevronRight
                       size={16}
-                      className={`transition-all duration-200 ${
-                        active
+                      className={`transition-all duration-200 ${active
                           ? "translate-x-0 text-[#E7C77E] opacity-100"
                           : "-translate-x-1 text-white/30 opacity-0 group-hover:translate-x-0 group-hover:opacity-100"
-                      }`}
+                        }`}
                     />
                   </Link>
                 </li>
@@ -221,12 +218,10 @@ export function DashboardShell({
 
   return (
     <div className="min-h-screen bg-[#F5F7F5]">
-
       {/* MENU LATÉRAL FLOTTANT */}
       <div
-        className={`fixed inset-0 z-[100] ${
-          menuOpen ? "visible" : "invisible pointer-events-none"
-        }`}
+        className={`fixed inset-0 z-[100] ${menuOpen ? "visible" : "invisible pointer-events-none"
+          }`}
         aria-hidden={!menuOpen}
       >
         {/* Fond sombre */}
@@ -235,9 +230,8 @@ export function DashboardShell({
           aria-label="Fermer le menu"
           tabIndex={menuOpen ? 0 : -1}
           onClick={() => setMenuOpen(false)}
-          className={`absolute inset-0 h-full w-full cursor-default bg-[#071D16]/50 backdrop-blur-[3px] transition-opacity duration-300 ${
-            menuOpen ? "opacity-100" : "opacity-0"
-          }`}
+          className={`absolute inset-0 h-full w-full cursor-default bg-[#071D16]/50 backdrop-blur-[3px] transition-opacity duration-300 ${menuOpen ? "opacity-100" : "opacity-0"
+            }`}
         />
 
         {/* Panneau de navigation */}
@@ -246,9 +240,8 @@ export function DashboardShell({
           aria-label="Menu principal"
           aria-modal="true"
           role="dialog"
-          className={`absolute inset-y-0 left-0 flex w-[min(86vw,340px)] flex-col bg-[#063C2F] shadow-[20px_0_70px_rgba(0,0,0,0.22)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            menuOpen ? "translate-x-0" : "-translate-x-full"
-          }`}
+          className={`absolute inset-y-0 left-0 flex w-[min(86vw,340px)] flex-col bg-[#063C2F] shadow-[20px_0_70px_rgba(0,0,0,0.22)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${menuOpen ? "translate-x-0" : "-translate-x-full"
+            }`}
         >
           {/* En-tête du panneau */}
           <div className="flex h-[76px] shrink-0 items-center justify-between border-b border-white/10 px-5">
@@ -277,14 +270,11 @@ export function DashboardShell({
 
       {/* CONTENU PRINCIPAL */}
       <div>
-
         {/* BARRE SUPÉRIEURE */}
         <header className="sticky top-0 z-30 border-b border-[#E5EBE7] bg-white/95 backdrop-blur-md">
-          <div className="flex h-[76px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-
+          <div className="relative top-3 flex h-[76px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
             {/* Gauche */}
             <div className="flex min-w-0 items-center gap-3">
-
               {/* Bouton d'ouverture du menu */}
               <button
                 type="button"
