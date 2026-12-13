@@ -12,6 +12,10 @@ const PUBLIC_PATHS = [
   "/verification",
   "/auth/callback",
   "/api/health",
+
+  // Ressources publiques de la PWA
+  "/manifest.webmanifest",
+  "/sw.js",
 ];
 
 function isPublicPath(pathname: string) {
@@ -66,6 +70,7 @@ export async function updateSession(request: NextRequest) {
     "/reinitialiser-mot-de-passe",
   ].includes(pathname);
 
+  // Protection des routes privées.
   if (!user && !isPublicPath(pathname)) {
     const redirectUrl = request.nextUrl.clone();
 
@@ -75,6 +80,7 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(redirectUrl);
   }
 
+  // Redirection des utilisateurs déjà connectés.
   if (user && isAuthPage) {
     const redirectUrl = request.nextUrl.clone();
 
