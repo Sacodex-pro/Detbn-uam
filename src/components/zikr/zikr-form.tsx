@@ -1,13 +1,10 @@
 "use client";
 
 import {
-    useActionState,
     useEffect,
     useRef,
     useState,
 } from "react";
-
-import { useFormStatus } from "react-dom";
 
 import {
     AudioLines,
@@ -26,37 +23,46 @@ import {
     Upload,
 } from "lucide-react";
 
+import { Upload as TusUpload } from "tus-js-client";
+
+import { createClient } from "@/lib/supabase/client";
+
 import {
-    createZikrAction,
-    type ZikrActionState,
+    prepareZikrAction,
+    finalizeZikrAction,
+    cancelZikrAction,
 } from "@/app/(dashboard)/zikr/actions";
 
-const initialState: ZikrActionState = {};
+type MessageState = {
+    error?: string;
+    success?: string;
+};
 
-function SubmitButton() {
-    const { pending } = useFormStatus();
+const BUCKET = "zikr";
 
-    return (
-        <button
-            type="submit"
-            disabled={pending}
-            className="group flex w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-emerald-700 to-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg shadow-emerald-900/10 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-emerald-900/15 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-            {pending ? (
-                <>
-                    <LoaderCircle size={19} className="animate-spin" />
-                    Publication en cours...
-                </>
-            ) : (
-                <>
-                    <AudioLines size={19} />
-                    Publier le Zikr
-                    <Sparkles size={16} className="transition group-hover:rotate-12" />
-                </>
-            )}
-        </button>
-    );
-}
+const MAX_AUDIO_SIZE = 100 * 1024 * 1024;
+const MAX_PHOTO_SIZE = 10 * 1024 * 1024;
+
+const AUDIO_TYPES: Record<string, string> = {
+    mp3: "audio/mpeg",
+    m4a: "audio/mp4",
+    mp4: "audio/mp4",
+    wav: "audio/wav",
+    ogg: "audio/ogg",
+    webm: "audio/webm",
+    aac: "audio/aac",
+    flac: "audio/flac",
+    wma: "audio/x-ms-wma",
+    "3gp": "audio/3gpp",
+};
+
+const IMAGE_TYPES: Record<string, string> = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    avif: "image/avif",
+};
 
 const steps = [
     {
@@ -76,11 +82,173 @@ const steps = [
     },
 ];
 
-export function ZikrForm() {
-    const [state, formAction] = useActionState(
-        createZikrAction,
-        initialState
+function extensionOf(name: string) {
+    return name.split(".").pop()?.toLowerCase() ?? "";
+}
+
+function formatSize(size: number) {
+    return `${(size / (1024 * 1024)).toFixed(2)} Mo`;
+}
+
+/**
+ * Détermine le véritable type MIME à partir de l'extension.
+ * Évite notamment audio/x-m4a envoyé par certains appareils.
+ */
+function getAudioMimeType(file: File): string {
+    const extension = extensionOf(file.name);
+
+    return AUDIO_TYPES[extension] ?? "application/octet-stream";
+}
+
+/**
+ * Normalise le type MIME des images.
+ */
+function getImageMimeType(file: File): string {
+    const extension = extensionOf(file.name);
+
+    return IMAGE_TYPES[extension] ?? "application/octet-stream";
+}
+
+/**
+ * Reconstruit un fichier avec un type MIME normalisé.
+ */
+function normalizeFileMimeType(
+    file: File,
+    mimeType: string
+): File {
+    if (file.type === mimeType) {
+        return file;
+    }
+
+    return new File(
+        [file],
+        file.name,
+        {
+            type: mimeType,
+            lastModified: file.lastModified,
+        }
     );
+}
+
+function getTusEndpoint() {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+    if (!supabaseUrl) {
+        throw new Error("Configuration Supabase manquante.");
+    }
+
+    const parsedUrl = new URL(supabaseUrl);
+
+    const projectMatch = parsedUrl.hostname.match(
+        /^([a-z0-9-]+)\.supabase\.co$/i
+    );
+
+    if (projectMatch) {
+        const projectRef = projectMatch[1];
+
+        return `https://${projectRef}.storage.supabase.co/storage/v1/upload/resumable`;
+    }
+
+    return `${supabaseUrl.replace(/\/$/, "")}/storage/v1/upload/resumable`;
+}
+
+/**
+ * Transfert direct vers Supabase Storage avec TUS.
+ */
+function uploadWithTus({
+    file,
+    path,
+    accessToken,
+    onProgress,
+}: {
+    file: File;
+    path: string;
+    accessToken: string;
+    onProgress: (percentage: number) => void;
+}) {
+    return new Promise<void>((resolve, reject) => {
+        try {
+            const endpoint = getTusEndpoint();
+
+            // Normalisation du MIME avant le transfert.
+            const extension = extensionOf(file.name);
+
+            const mimeType =
+                AUDIO_TYPES[extension] ??
+                IMAGE_TYPES[extension] ??
+                "application/octet-stream";
+
+            const normalizedFile = normalizeFileMimeType(
+                file,
+                mimeType
+            );
+
+            const upload = new TusUpload(normalizedFile, {
+                endpoint,
+
+                retryDelays: [
+                    0,
+                    3000,
+                    5000,
+                    10000,
+                    20000,
+                ],
+
+                chunkSize: 6 * 1024 * 1024,
+
+                uploadDataDuringCreation: true,
+
+                removeFingerprintOnSuccess: true,
+
+                headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    apikey:
+                        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "",
+                },
+
+                metadata: {
+                    bucketName: BUCKET,
+                    objectName: path,
+
+                    // Le MIME normalisé est transmis à Supabase.
+                    contentType: mimeType,
+
+                    cacheControl: "3600",
+                },
+
+                onError(error) {
+                    reject(error);
+                },
+
+                onProgress(bytesUploaded, bytesTotal) {
+                    const percentage = bytesTotal
+                        ? Math.round((bytesUploaded / bytesTotal) * 100)
+                        : 0;
+
+                    onProgress(percentage);
+                },
+
+                onSuccess() {
+                    onProgress(100);
+                    resolve();
+                },
+            });
+
+            // Chaque publication possède un chemin Storage unique.
+            // Ne pas reprendre une ancienne session TUS : son fingerprint
+            // par défaut peut correspondre au même fichier mais à un ancien chemin.
+            // Cela ferait réussir le transfert vers l'ancien chemin, puis échouer
+            // la vérification de la nouvelle publication.
+            upload.start();
+
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
+export function ZikrForm() {
+    const supabase = useRef(createClient()).current;
 
     const [isOpen, setIsOpen] = useState(false);
     const [step, setStep] = useState(1);
@@ -91,22 +259,19 @@ export function ZikrForm() {
     const [photoPreview, setPhotoPreview] = useState("");
     const [photoName, setPhotoName] = useState("");
 
+    const [state, setState] = useState<MessageState>({});
+
+    const [isUploading, setIsUploading] = useState(false);
+    const [uploadProgress, setUploadProgress] = useState(0);
+    const [uploadMessage, setUploadMessage] = useState("");
+
+    const [name, setName] = useState("");
+
     const formRef = useRef<HTMLFormElement>(null);
     const nameInputRef = useRef<HTMLInputElement>(null);
     const audioInputRef = useRef<HTMLInputElement>(null);
 
     const progress = (step / steps.length) * 100;
-
-    useEffect(() => {
-        if (state.success) {
-            setIsOpen(false);
-            setStep(1);
-            setAudioName("");
-            setAudioSize("");
-            setPhotoName("");
-            setPhotoPreview("");
-        }
-    }, [state.success]);
 
     useEffect(() => {
         return () => {
@@ -116,39 +281,83 @@ export function ZikrForm() {
         };
     }, [photoPreview]);
 
+    function resetForm() {
+        setStep(1);
+        setName("");
+
+        setAudioName("");
+        setAudioSize("");
+
+        setPhotoName("");
+        setPhotoPreview("");
+
+        setState({});
+
+        setUploadProgress(0);
+        setUploadMessage("");
+
+        formRef.current?.reset();
+    }
+
     function openForm() {
+        setState({});
         setStep(1);
         setIsOpen(true);
     }
 
     function closeForm() {
+        if (isUploading) return;
+
         setIsOpen(false);
     }
 
     function nextStep() {
         if (step === 1) {
-            const name = nameInputRef.current;
+            const input = nameInputRef.current;
 
-            if (!name?.value.trim()) {
-                name?.focus();
-                name?.reportValidity();
+            if (!input?.value.trim()) {
+                input?.focus();
+                input?.reportValidity();
                 return;
             }
+
+            setName(input.value.trim());
         }
 
         if (step === 2) {
-            const audio = audioInputRef.current;
+            const audio = audioInputRef.current?.files?.[0];
 
-            if (!audio?.files?.length) {
-                audio?.click();
+            if (!audio) {
+                audioInputRef.current?.click();
                 return;
             }
+
+            const extension = extensionOf(audio.name);
+
+            if (!AUDIO_TYPES[extension]) {
+                setState({
+                    error: "Format audio non accepté.",
+                });
+                return;
+            }
+
+            if (audio.size > MAX_AUDIO_SIZE) {
+                setState({
+                    error: "L'audio ne doit pas dépasser 100 Mo.",
+                });
+                return;
+            }
+
+            setState({});
         }
 
         setStep((current) => Math.min(current + 1, 3));
     }
 
     function previousStep() {
+        if (isUploading) return;
+
+        setState({});
         setStep((current) => Math.max(current - 1, 1));
     }
 
@@ -157,15 +366,36 @@ export function ZikrForm() {
     ) {
         const file = event.target.files?.[0];
 
-        if (file) {
-            setAudioName(file.name);
-            setAudioSize(
-                `${(file.size / (1024 * 1024)).toFixed(2)} Mo`
-            );
-        } else {
+        setState({});
+
+        if (!file) {
             setAudioName("");
             setAudioSize("");
+            return;
         }
+
+        const extension = extensionOf(file.name);
+
+        if (!AUDIO_TYPES[extension]) {
+            setState({
+                error: "Format audio non accepté.",
+            });
+
+            event.target.value = "";
+            return;
+        }
+
+        if (file.size > MAX_AUDIO_SIZE) {
+            setState({
+                error: "L'audio ne doit pas dépasser 100 Mo.",
+            });
+
+            event.target.value = "";
+            return;
+        }
+
+        setAudioName(file.name);
+        setAudioSize(formatSize(file.size));
     }
 
     function handlePhotoChange(
@@ -173,7 +403,29 @@ export function ZikrForm() {
     ) {
         const file = event.target.files?.[0];
 
+        setState({});
+
         if (!file) return;
+
+        const extension = extensionOf(file.name);
+
+        if (!IMAGE_TYPES[extension]) {
+            setState({
+                error: "Format photo non accepté.",
+            });
+
+            event.target.value = "";
+            return;
+        }
+
+        if (file.size > MAX_PHOTO_SIZE) {
+            setState({
+                error: "La photo ne doit pas dépasser 10 Mo.",
+            });
+
+            event.target.value = "";
+            return;
+        }
 
         if (photoPreview) {
             URL.revokeObjectURL(photoPreview);
@@ -184,6 +436,8 @@ export function ZikrForm() {
     }
 
     function removePhoto() {
+        if (isUploading) return;
+
         if (photoPreview) {
             URL.revokeObjectURL(photoPreview);
         }
@@ -197,6 +451,232 @@ export function ZikrForm() {
 
         if (input) {
             input.value = "";
+        }
+    }
+
+    async function handleSubmit(
+        event: React.FormEvent<HTMLFormElement>
+    ) {
+        event.preventDefault();
+
+        if (isUploading) return;
+
+        const formData = new FormData(event.currentTarget);
+
+        const zikrName = String(
+            formData.get("name") ?? ""
+        ).trim();
+
+        const audio = formData.get("audio");
+        const photo = formData.get("photo");
+
+        if (!zikrName) {
+            setState({
+                error: "Le nom du récitant est obligatoire.",
+            });
+
+            setStep(1);
+            return;
+        }
+
+        if (!(audio instanceof File) || audio.size === 0) {
+            setState({
+                error: "Veuillez sélectionner un fichier audio.",
+            });
+
+            setStep(2);
+            return;
+        }
+
+        const photoFile =
+            photo instanceof File && photo.size > 0
+                ? photo
+                : null;
+
+        const audioExtension = extensionOf(audio.name);
+
+        if (!AUDIO_TYPES[audioExtension]) {
+            setState({
+                error: "Format audio non accepté.",
+            });
+
+            setStep(2);
+            return;
+        }
+
+        if (audio.size > MAX_AUDIO_SIZE) {
+            setState({
+                error: "L'audio ne doit pas dépasser 100 Mo.",
+            });
+
+            setStep(2);
+            return;
+        }
+
+        if (photoFile) {
+            const photoExtension = extensionOf(photoFile.name);
+
+            if (!IMAGE_TYPES[photoExtension]) {
+                setState({
+                    error: "Format photo non accepté.",
+                });
+
+                setStep(1);
+                return;
+            }
+
+            if (photoFile.size > MAX_PHOTO_SIZE) {
+                setState({
+                    error: "La photo ne doit pas dépasser 10 Mo.",
+                });
+
+                setStep(1);
+                return;
+            }
+        }
+
+        setIsUploading(true);
+        setState({});
+        setUploadProgress(0);
+        setUploadMessage("Préparation de la publication...");
+
+        let createdZikrId: string | null = null;
+
+        try {
+            // Vérification de la session utilisateur.
+            const {
+                data: { session },
+                error: sessionError,
+            } = await supabase.auth.getSession();
+
+            if (sessionError || !session?.access_token) {
+                throw new Error(
+                    "Votre session a expiré. Reconnectez-vous."
+                );
+            }
+
+            // 1. Création de la publication temporaire.
+            const prepared = await prepareZikrAction({
+                name: zikrName,
+
+                audio: {
+                    name: audio.name,
+                    size: audio.size,
+                    type: getAudioMimeType(audio),
+                },
+
+                photo: photoFile
+                    ? {
+                        name: photoFile.name,
+                        size: photoFile.size,
+                        type: getImageMimeType(photoFile),
+                    }
+                    : null,
+            });
+
+            if (!prepared.success) {
+                throw new Error(
+                    prepared.error ??
+                    "Impossible de préparer la publication."
+                );
+            }
+
+            createdZikrId = prepared.zikrId;
+
+            // 2. Envoi direct de l'audio vers Supabase.
+            setUploadMessage("Envoi de l'audio...");
+
+            await uploadWithTus({
+                file: audio,
+                path: prepared.audioPath,
+                accessToken: session.access_token,
+
+                onProgress(percentage) {
+                    setUploadProgress(percentage);
+                },
+            });
+
+            // 3. Envoi de la photo si elle existe.
+            if (photoFile && prepared.photoPath) {
+                setUploadProgress(0);
+                setUploadMessage("Envoi de la photo...");
+
+                await uploadWithTus({
+                    file: photoFile,
+                    path: prepared.photoPath,
+                    accessToken: session.access_token,
+
+                    onProgress(percentage) {
+                        setUploadProgress(percentage);
+                    },
+                });
+            }
+
+            // 4. Enregistrement des médias et publication.
+            setUploadProgress(100);
+            setUploadMessage("Finalisation de la publication...");
+
+            const finalized = await finalizeZikrAction({
+                zikrId: prepared.zikrId,
+
+                audio: {
+                    name: audio.name,
+                    size: audio.size,
+                    type: getAudioMimeType(audio),
+                    path: prepared.audioPath,
+                },
+
+                photo:
+                    photoFile && prepared.photoPath
+                        ? {
+                            name: photoFile.name,
+                            size: photoFile.size,
+                            type: getImageMimeType(photoFile),
+                            path: prepared.photoPath,
+                        }
+                        : null,
+            });
+
+            if (!finalized.success) {
+                throw new Error(
+                    finalized.error ??
+                    "La publication a échoué."
+                );
+            }
+
+            setState({
+                success:
+                    finalized.message ??
+                    "Votre Zikr a été publié avec succès.",
+            });
+
+            setIsOpen(false);
+            resetForm();
+
+        } catch (error) {
+            console.error("Publication Zikr :", error);
+
+            if (createdZikrId) {
+                try {
+                    await cancelZikrAction(createdZikrId);
+                } catch (cleanupError) {
+                    console.error(
+                        "Nettoyage de la publication temporaire :",
+                        cleanupError
+                    );
+                }
+            }
+
+            setState({
+                error:
+                    error instanceof Error
+                        ? error.message
+                        : "Une erreur est survenue pendant la publication.",
+            });
+
+        } finally {
+            setIsUploading(false);
+            setUploadMessage("");
         }
     }
 
@@ -230,9 +710,10 @@ export function ZikrForm() {
                         type="button"
                         onClick={isOpen ? closeForm : openForm}
                         aria-expanded={isOpen}
-                        className={`group relative flex shrink-0 items-center justify-center gap-3 overflow-hidden rounded-2xl px-6 py-4 text-sm font-extrabold text-white shadow-lg transition-all duration-300 hover:-translate-y-1 hover:shadow-xl active:scale-95 ${isOpen
-                                ? "bg-slate-800 hover:bg-slate-900"
-                                : "bg-gradient-to-r from-emerald-700 to-emerald-500 shadow-emerald-800/20"
+                        disabled={isUploading}
+                        className={`group relative flex shrink-0 items-center justify-center gap-3 overflow-hidden rounded-2xl px-6 py-4 text-sm font-extrabold text-white shadow-lg transition-all duration-300 hover:-translate-y-1 hover:shadow-xl active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 ${isOpen
+                            ? "bg-slate-800 hover:bg-slate-900"
+                            : "bg-gradient-to-r from-emerald-700 to-emerald-500 shadow-emerald-800/20"
                             }`}
                     >
                         {isOpen ? (
@@ -267,20 +748,20 @@ export function ZikrForm() {
             {/* FORMULAIRE ANIMÉ */}
             <div
                 className={`grid transition-all duration-500 ease-in-out ${isOpen
-                        ? "grid-rows-[1fr] opacity-100"
-                        : "grid-rows-[0fr] opacity-0"
+                    ? "grid-rows-[1fr] opacity-100"
+                    : "grid-rows-[0fr] opacity-0"
                     }`}
             >
                 <div className="overflow-hidden">
 
                     <div
                         className={`origin-top rounded-[1.8rem] border border-emerald-100 bg-white shadow-xl shadow-emerald-950/5 transition-all duration-500 ${isOpen
-                                ? "translate-y-0 scale-100"
-                                : "-translate-y-4 scale-[0.98]"
+                            ? "translate-y-0 scale-100"
+                            : "-translate-y-4 scale-[0.98]"
                             }`}
                     >
 
-                        {/* EN-TÊTE DU FORMULAIRE */}
+                        {/* EN-TÊTE */}
                         <div className="rounded-t-[1.8rem] bg-gradient-to-r from-[#064E3B] to-emerald-700 px-5 py-6 text-white sm:px-8">
 
                             <div className="flex items-center justify-between gap-3">
@@ -304,7 +785,7 @@ export function ZikrForm() {
                                 </div>
                             </div>
 
-                            {/* PROGRESSION */}
+                            {/* PROGRESSION DES ÉTAPES */}
                             <div className="mt-7">
 
                                 <div className="mb-3 flex items-center justify-between text-xs">
@@ -336,10 +817,10 @@ export function ZikrForm() {
                                             >
                                                 <div
                                                     className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-black transition-all duration-300 ${active
-                                                            ? "bg-amber-300 text-emerald-950 shadow-lg"
-                                                            : completed
-                                                                ? "bg-emerald-300 text-emerald-950"
-                                                                : "bg-white/15 text-white/70"
+                                                        ? "bg-amber-300 text-emerald-950 shadow-lg"
+                                                        : completed
+                                                            ? "bg-emerald-300 text-emerald-950"
+                                                            : "bg-white/15 text-white/70"
                                                         }`}
                                                 >
                                                     {completed ? (
@@ -368,7 +849,7 @@ export function ZikrForm() {
                         {/* FORMULAIRE */}
                         <form
                             ref={formRef}
-                            action={formAction}
+                            onSubmit={handleSubmit}
                             className="p-5 sm:p-8"
                         >
 
@@ -416,7 +897,10 @@ export function ZikrForm() {
                                             type="text"
                                             required
                                             maxLength={120}
+                                            value={name}
+                                            onChange={(event) => setName(event.target.value)}
                                             placeholder="Ex. Serigne Abdou..."
+                                            disabled={isUploading}
                                             className="w-full bg-transparent py-4 text-sm font-medium text-slate-800 outline-none placeholder:font-normal placeholder:text-slate-400"
                                         />
                                     </div>
@@ -451,6 +935,7 @@ export function ZikrForm() {
                                                     <button
                                                         type="button"
                                                         onClick={removePhoto}
+                                                        disabled={isUploading}
                                                         className="absolute -right-1 -top-1 flex h-7 w-7 items-center justify-center rounded-full bg-red-600 text-white shadow-md transition hover:bg-red-700"
                                                         aria-label="Retirer la photo"
                                                     >
@@ -487,6 +972,7 @@ export function ZikrForm() {
                                             name="photo"
                                             type="file"
                                             accept="image/jpeg,image/png,image/webp,image/avif"
+                                            disabled={isUploading}
                                             className="hidden"
                                             onChange={handlePhotoChange}
                                         />
@@ -519,8 +1005,8 @@ export function ZikrForm() {
                                 <label
                                     htmlFor="zikr-audio"
                                     className={`flex cursor-pointer flex-col items-center rounded-3xl border-2 border-dashed p-8 text-center transition duration-300 ${audioName
-                                            ? "border-emerald-400 bg-emerald-50"
-                                            : "border-emerald-200 bg-emerald-50/40 hover:border-emerald-500 hover:bg-emerald-50"
+                                        ? "border-emerald-400 bg-emerald-50"
+                                        : "border-emerald-200 bg-emerald-50/40 hover:border-emerald-500 hover:bg-emerald-50"
                                         }`}
                                 >
                                     <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-white text-emerald-700 shadow-sm">
@@ -560,6 +1046,7 @@ export function ZikrForm() {
                                         name="audio"
                                         type="file"
                                         required
+                                        disabled={isUploading}
                                         accept=".mp3,.m4a,.mp4,.wav,.ogg,.webm,.aac,.flac,.wma,.3gp"
                                         className="sr-only"
                                         onChange={handleAudioChange}
@@ -584,6 +1071,7 @@ export function ZikrForm() {
 
                                         <button
                                             type="button"
+                                            disabled={isUploading}
                                             onClick={() => {
                                                 if (audioInputRef.current) {
                                                     audioInputRef.current.value = "";
@@ -646,7 +1134,7 @@ export function ZikrForm() {
 
                                             <div className="min-w-0">
                                                 <p className="break-words text-sm font-extrabold text-[#064E3B]">
-                                                    {nameInputRef.current?.value || "Nom du récitant"}
+                                                    {name || "Nom du récitant"}
                                                 </p>
 
                                                 <p className="mt-1 text-xs text-slate-500">
@@ -704,14 +1192,42 @@ export function ZikrForm() {
                                 </p>
                             )}
 
-                            {/* SUCCÈS */}
-                            {state.success && (
+                            {/* PROGRESSION DU TRANSFERT */}
+                            {isUploading && (
                                 <div
+                                    className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5"
                                     role="status"
-                                    className="mt-6 flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-emerald-800"
+                                    aria-live="polite"
                                 >
-                                    <CheckCircle2 size={20} />
-                                    {state.success}
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div className="flex items-center gap-3">
+                                            <LoaderCircle
+                                                size={20}
+                                                className="shrink-0 animate-spin text-emerald-700"
+                                            />
+
+                                            <p className="text-sm font-bold text-emerald-900">
+                                                {uploadMessage}
+                                            </p>
+                                        </div>
+
+                                        <span className="text-sm font-black text-emerald-800">
+                                            {uploadProgress} %
+                                        </span>
+                                    </div>
+
+                                    <div className="mt-4 h-2.5 overflow-hidden rounded-full bg-emerald-200">
+                                        <div
+                                            className="h-full rounded-full bg-gradient-to-r from-emerald-700 to-emerald-500 transition-all duration-300"
+                                            style={{
+                                                width: `${uploadProgress}%`,
+                                            }}
+                                        />
+                                    </div>
+
+                                    <p className="mt-3 text-[11px] leading-5 text-emerald-800">
+                                        Veuillez garder cette page ouverte pendant le transfert.
+                                    </p>
                                 </div>
                             )}
 
@@ -722,7 +1238,8 @@ export function ZikrForm() {
                                     <button
                                         type="button"
                                         onClick={previousStep}
-                                        className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3.5 text-sm font-bold text-slate-600 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
+                                        disabled={isUploading}
+                                        className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3.5 text-sm font-bold text-slate-600 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50"
                                     >
                                         <ChevronLeft size={18} />
                                         Précédent
@@ -731,7 +1248,8 @@ export function ZikrForm() {
                                     <button
                                         type="button"
                                         onClick={closeForm}
-                                        className="rounded-xl px-5 py-3.5 text-sm font-bold text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                                        disabled={isUploading}
+                                        className="rounded-xl px-5 py-3.5 text-sm font-bold text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
                                     >
                                         Annuler
                                     </button>
@@ -741,14 +1259,38 @@ export function ZikrForm() {
                                     <button
                                         type="button"
                                         onClick={nextStep}
-                                        className="flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-7 py-3.5 text-sm font-extrabold text-white shadow-md transition hover:bg-emerald-800 hover:shadow-lg"
+                                        disabled={isUploading}
+                                        className="flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-7 py-3.5 text-sm font-extrabold text-white shadow-md transition hover:bg-emerald-800 hover:shadow-lg disabled:opacity-50"
                                     >
                                         Continuer
                                         <ChevronRight size={18} />
                                     </button>
                                 ) : (
                                     <div className="w-full sm:w-auto sm:min-w-64">
-                                        <SubmitButton />
+                                        <button
+                                            type="submit"
+                                            disabled={isUploading}
+                                            className="group flex w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-emerald-700 to-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg shadow-emerald-900/10 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-emerald-900/15 disabled:cursor-not-allowed disabled:opacity-60"
+                                        >
+                                            {isUploading ? (
+                                                <>
+                                                    <LoaderCircle
+                                                        size={19}
+                                                        className="animate-spin"
+                                                    />
+                                                    Transfert en cours...
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <AudioLines size={19} />
+                                                    Publier le Zikr
+                                                    <Sparkles
+                                                        size={16}
+                                                        className="transition group-hover:rotate-12"
+                                                    />
+                                                </>
+                                            )}
+                                        </button>
                                     </div>
                                 )}
                             </div>

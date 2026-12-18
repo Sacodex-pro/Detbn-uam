@@ -14,8 +14,8 @@ self.addEventListener("push", (event) => {
 
     const options = {
         body: data.body || "Une nouvelle annonce a été publiée.",
-        icon: "/images/Cheikh-Sadibou.jpg",
-        badge: "/images/Cheikh-Sadibou.jpg",
+        icon: "/icons/icon-192.png",
+        badge: "/icons/icon-192.png",
         tag: data.tag || "daira-announcement",
         renotify: true,
         data: {

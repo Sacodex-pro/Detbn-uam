@@ -60,30 +60,52 @@ async function ApprentissageContent({
   const { data: dars, error } = await supabase
     .from("dars")
     .select(`
-      id,
-      slug,
-      title,
-      description,
-      excerpt,
-      content,
-      cover_image_path,
-      author_id,
-      created_at,
-      published_at,
-      dars_media (
-        id,
-        media_type,
-        file_name,
-        file_url,
-        file_size
-      )
-    `)
+            id,
+            slug,
+            title,
+            description,
+            created_at,
+            published_at,
+            dars_media (
+                id,
+                media_type,
+                file_name,
+                file_url,
+                file_size
+            )
+        `)
     .eq("slug", slug)
     .eq("is_published", true)
     .maybeSingle();
 
   if (error) {
     console.error("Erreur récupération du Dars :", error);
+
+    return (
+      <div className="mx-auto max-w-3xl rounded-3xl border border-red-200 bg-white p-8 text-center shadow-sm">
+        <BookOpen
+          size={42}
+          className="mx-auto text-red-500"
+        />
+
+        <h1 className="mt-4 text-xl font-extrabold text-[#064E3B]">
+          Impossible de charger cet enseignement
+        </h1>
+
+        <p className="mt-3 text-sm leading-7 text-[#64748B]">
+          Une erreur est survenue lors de la récupération des
+          informations du Dars. Veuillez réessayer plus tard.
+        </p>
+
+        <Link
+          href="/apprentissage"
+          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#08634A]"
+        >
+          <ArrowLeft size={17} />
+          Retour aux enseignements
+        </Link>
+      </div>
+    );
   }
 
   if (!dars) {
@@ -187,22 +209,6 @@ async function ApprentissageContent({
           </div>
         </div>
       </section>
-
-      {/* CONTENU DU DARS */}
-      {dars.content && (
-        <section className="rounded-3xl border border-[#E5EBE7] bg-white p-6 shadow-sm sm:p-9">
-
-          <h2 className="mb-5 flex items-center gap-3 text-xl font-extrabold text-[#064E3B]">
-            <BookOpen size={23} />
-            Contenu de l'enseignement
-          </h2>
-
-          <div className="whitespace-pre-wrap text-sm leading-8 text-[#334155] sm:text-base">
-            {dars.content}
-          </div>
-
-        </section>
-      )}
 
       {/* GALERIE PHOTOS */}
       {images.length > 0 && (
@@ -325,7 +331,7 @@ async function ApprentissageContent({
       )}
 
       {/* AUCUN SUPPORT */}
-      {!dars.content && media.length === 0 && (
+      {media.length === 0 && (
         <div className="rounded-2xl border border-dashed border-[#DCE7E1] bg-white p-8 text-center">
 
           <BookOpen
@@ -357,11 +363,6 @@ async function ApprentissageContent({
   );
 }
 
-/*
- * Le composant principal ne fait plus await params.
- * L'attente est déplacée dans un composant enfant
- * rendu à l'intérieur de Suspense.
- */
 async function DarsDetailContent({
   params,
 }: PageProps) {

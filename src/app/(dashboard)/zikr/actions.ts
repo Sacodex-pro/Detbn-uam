@@ -9,6 +9,7 @@ export type ZikrActionState = {
 };
 
 const BUCKET = "zikr";
+
 const MAX_AUDIO_SIZE = 100 * 1024 * 1024;
 const MAX_PHOTO_SIZE = 10 * 1024 * 1024;
 
@@ -33,6 +34,25 @@ const IMAGE_TYPES: Record<string, string> = {
     avif: "image/avif",
 };
 
+type ZikrFileInput = {
+    name: string;
+    size: number;
+    type: string;
+    path?: string;
+};
+
+type PrepareZikrInput = {
+    name: string;
+    audio: ZikrFileInput;
+    photo: ZikrFileInput | null;
+};
+
+type FinalizeZikrInput = {
+    zikrId: string;
+    audio: ZikrFileInput & { path: string };
+    photo: (ZikrFileInput & { path: string }) | null;
+};
+
 function extensionOf(name: string) {
     return name.split(".").pop()?.toLowerCase() ?? "";
 }
@@ -44,6 +64,81 @@ function slugify(value: string) {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "");
+}
+
+function isValidFileName(name: string) {
+    return (
+        typeof name === "string" &&
+        name.length > 0 &&
+        name.length <= 255 &&
+        !name.includes("/") &&
+        !name.includes("\\")
+    );
+}
+
+function validateAudio(file: ZikrFileInput) {
+    if (!file || !isValidFileName(file.name)) {
+        return "Nom du fichier audio invalide.";
+    }
+
+    if (
+        !Number.isSafeInteger(file.size) ||
+        file.size <= 0 ||
+        file.size > MAX_AUDIO_SIZE
+    ) {
+        return "L'audio ne doit pas dépasser 100 Mo.";
+    }
+
+    const extension = extensionOf(file.name);
+
+    if (!AUDIO_TYPES[extension]) {
+        return "Format audio non accepté.";
+    }
+
+    return null;
+}
+
+function validatePhoto(file: ZikrFileInput) {
+    if (!file || !isValidFileName(file.name)) {
+        return "Nom du fichier photo invalide.";
+    }
+
+    if (
+        !Number.isSafeInteger(file.size) ||
+        file.size <= 0 ||
+        file.size > MAX_PHOTO_SIZE
+    ) {
+        return "La photo ne doit pas dépasser 10 Mo.";
+    }
+
+    const extension = extensionOf(file.name);
+
+    if (!IMAGE_TYPES[extension]) {
+        return "Format photo non accepté.";
+    }
+
+    return null;
+}
+
+async function getCurrentUser() {
+    const supabase = await createClient();
+
+    const {
+        data: { user },
+        error,
+    } = await supabase.auth.getUser();
+
+    if (error || !user) {
+        return {
+            supabase,
+            user: null,
+        };
+    }
+
+    return {
+        supabase,
+        user,
+    };
 }
 
 async function getAuthorization(userId: string) {
@@ -71,7 +166,10 @@ async function getAuthorization(userId: string) {
         member?.membership_kind === "ancien" ||
         isAdmin;
 
-    return { isAdmin, canPublish };
+    return {
+        isAdmin,
+        canPublish,
+    };
 }
 
 async function removeFiles(paths: string[]) {
@@ -88,204 +186,544 @@ async function removeFiles(paths: string[]) {
     }
 }
 
-export async function createZikrAction(
-    _previousState: ZikrActionState,
-    formData: FormData
-): Promise<ZikrActionState> {
+/**
+ * Vérifie qu'un fichier transféré existe réellement
+ * dans le dossier de la publication et que sa taille correspond.
+ */
+async function verifyUploadedFile(
+    userId: string,
+    zikrId: string,
+    file: ZikrFileInput & { path: string }
+): Promise<boolean> {
+    const expectedPrefix = `${userId}/${zikrId}/`;
+
+    if (!file.path.startsWith(expectedPrefix)) {
+        console.error("Vérification Zikr : chemin hors du dossier attendu", {
+            expectedPrefix,
+            receivedPath: file.path,
+        });
+        return false;
+    }
+
+    const fileName = file.path.slice(expectedPrefix.length);
+
+    if (
+        !fileName ||
+        fileName.includes("/") ||
+        fileName.includes("\\") ||
+        !isValidFileName(file.name)
+    ) {
+        console.error("Vérification Zikr : nom de fichier ou chemin invalide", {
+            fileName,
+            originalName: file.name,
+        });
+        return false;
+    }
+
     const supabase = await createClient();
+    const publicUrl = supabase.storage
+        .from(BUCKET)
+        .getPublicUrl(file.path).data.publicUrl;
 
-    const {
-        data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-        return { error: "Votre session a expiré. Reconnectez-vous." };
-    }
-
-    const { canPublish } = await getAuthorization(user.id);
-
-    if (!canPublish) {
-        return {
-            error: "Vous n'êtes pas autorisé à publier un Zikr.",
-        };
-    }
-
-    const name = String(formData.get("name") ?? "").trim();
-    const audio = formData.get("audio");
-    const photo = formData.get("photo");
-
-    if (!name) {
-        return { error: "Le nom du récitant est obligatoire." };
-    }
-
-    if (name.length > 120) {
-        return { error: "Le nom ne doit pas dépasser 120 caractères." };
-    }
-
-    if (!(audio instanceof File) || audio.size === 0) {
-        return { error: "Veuillez sélectionner un fichier audio." };
-    }
-
-    if (audio.size > MAX_AUDIO_SIZE) {
-        return { error: "L'audio ne doit pas dépasser 100 Mo." };
-    }
-
-    const audioExtension = extensionOf(audio.name);
-    const audioType = AUDIO_TYPES[audioExtension];
-
-    if (!audioType) {
-        return {
-            error: "Format audio non accepté.",
-        };
-    }
-
-    let photoFile: File | null = null;
-    let photoType: string | null = null;
-
-    if (photo instanceof File && photo.size > 0) {
-        if (photo.size > MAX_PHOTO_SIZE) {
-            return {
-                error: "La photo ne doit pas dépasser 10 Mo.",
-            };
-        }
-
-        const photoExtension = extensionOf(photo.name);
-        photoType = IMAGE_TYPES[photoExtension];
-
-        if (!photoType) {
-            return {
-                error: "Format photo non accepté.",
-            };
-        }
-
-        photoFile = photo;
-    }
-
-    const slug =
-        `zikr-${slugify(name)}-${crypto.randomUUID().slice(0, 8)}`;
-
-    const { data: zikr, error: insertError } = await supabase
-        .from("zikr")
-        .insert({
-            author_id: user.id,
-            name,
-            slug,
-            is_published: true,
-        })
-        .select("id")
-        .single();
-
-    if (insertError || !zikr) {
-        console.error("Création Zikr :", insertError);
-
-        return { error: "Impossible de créer le Zikr." };
-    }
-
-    const uploadedPaths: string[] = [];
-
+    // Un bucket public permet de vérifier l'objet sans demander une permission
+    // de LIST sur storage.objects. La liste était la cause possible du faux échec.
     try {
+        const response = await fetch(publicUrl, {
+            method: "HEAD",
+            cache: "no-store",
+        });
+
+        if (!response.ok) {
+            console.error("Vérification Storage Zikr : objet inaccessible", {
+                status: response.status,
+                statusText: response.statusText,
+                path: file.path,
+            });
+            return false;
+        }
+
+        const contentLength = response.headers.get("content-length");
+
+        if (contentLength !== null) {
+            const uploadedSize = Number(contentLength);
+            if (Number.isFinite(uploadedSize) && uploadedSize !== file.size) {
+                console.error("Vérification Storage Zikr : taille différente", {
+                    expectedSize: file.size,
+                    uploadedSize,
+                    path: file.path,
+                });
+                return false;
+            }
+        }
+
+        // Si le serveur/CDN ne renvoie pas Content-Length, demander les métadonnées.
+        if (contentLength === null) {
+            const { data, error } = await supabase.storage
+                .from(BUCKET)
+                .info(file.path);
+
+            if (error || !data) {
+                console.error("Vérification métadonnées Storage Zikr :", {
+                    error,
+                    path: file.path,
+                });
+                // L'objet a répondu 2xx au HEAD : sa présence est confirmée.
+                return true;
+            }
+
+            if (Number(data.size) !== file.size) {
+                console.error("Vérification Storage Zikr : taille différente", {
+                    expectedSize: file.size,
+                    uploadedSize: data.size,
+                    path: file.path,
+                });
+                return false;
+            }
+        }
+
+        return true;
+    } catch (error) {
+        console.error("Vérification Storage Zikr : erreur réseau", {
+            error,
+            path: file.path,
+        });
+        return false;
+    }
+}
+
+/**
+ * ÉTAPE 1
+ * Création d'une publication temporaire.
+ * Aucun fichier n'est envoyé au serveur Next.js.
+ */
+export async function prepareZikrAction(
+    input: PrepareZikrInput
+): Promise<
+    | {
+        success: true;
+        zikrId: string;
+        audioPath: string;
+        photoPath: string | null;
+    }
+    | {
+        success: false;
+        error: string;
+    }
+> {
+    try {
+        const { supabase, user } = await getCurrentUser();
+
+        if (!user) {
+            return {
+                success: false,
+                error: "Votre session a expiré. Reconnectez-vous.",
+            };
+        }
+
+        const { canPublish } = await getAuthorization(user.id);
+
+        if (!canPublish) {
+            return {
+                success: false,
+                error: "Vous n'êtes pas autorisé à publier un Zikr.",
+            };
+        }
+
+        const name = String(input?.name ?? "").trim();
+
+        if (!name) {
+            return {
+                success: false,
+                error: "Le nom du récitant est obligatoire.",
+            };
+        }
+
+        if (name.length > 120) {
+            return {
+                success: false,
+                error: "Le nom ne doit pas dépasser 120 caractères.",
+            };
+        }
+
+        const audioError = validateAudio(input.audio);
+
+        if (audioError) {
+            return {
+                success: false,
+                error: audioError,
+            };
+        }
+
+        if (input.photo) {
+            const photoError = validatePhoto(input.photo);
+
+            if (photoError) {
+                return {
+                    success: false,
+                    error: photoError,
+                };
+            }
+        }
+
+        const slug =
+            `zikr-${slugify(name)}-${crypto.randomUUID().slice(0, 8)}`;
+
+        // Création d'un Zikr temporairement non publié.
+        const { data: zikr, error: insertError } = await supabase
+            .from("zikr")
+            .insert({
+                author_id: user.id,
+                name,
+                slug,
+                is_published: false,
+            })
+            .select("id")
+            .single();
+
+        if (insertError || !zikr) {
+            console.error("Préparation Zikr :", insertError);
+
+            return {
+                success: false,
+                error: "Impossible de préparer la publication.",
+            };
+        }
+
+        const audioExtension = extensionOf(input.audio.name);
+
         const audioPath =
             `${user.id}/${zikr.id}/${crypto.randomUUID()}.${audioExtension}`;
 
-        const normalizedAudio = new File(
-            [audio],
-            audio.name,
-            { type: audioType }
+        let photoPath: string | null = null;
+
+        if (input.photo) {
+            const photoExtension = extensionOf(input.photo.name);
+
+            photoPath =
+                `${user.id}/${zikr.id}/${crypto.randomUUID()}.${photoExtension}`;
+        }
+
+        return {
+            success: true,
+            zikrId: zikr.id,
+            audioPath,
+            photoPath,
+        };
+
+    } catch (error) {
+        console.error("prepareZikrAction :", error);
+
+        return {
+            success: false,
+            error: "Une erreur est survenue pendant la préparation.",
+        };
+    }
+}
+
+/**
+ * ÉTAPE 2
+ * Vérification des fichiers envoyés directement à Supabase Storage.
+ * Enregistrement des médias et publication du Zikr.
+ */
+export async function finalizeZikrAction(
+    input: FinalizeZikrInput
+): Promise<{
+    success: boolean;
+    error?: string;
+    message?: string;
+}> {
+    try {
+        const { supabase, user } = await getCurrentUser();
+
+        if (!user) {
+            return {
+                success: false,
+                error: "Votre session a expiré. Reconnectez-vous.",
+            };
+        }
+
+        const { canPublish } = await getAuthorization(user.id);
+
+        if (!canPublish) {
+            return {
+                success: false,
+                error: "Vous n'êtes pas autorisé à publier un Zikr.",
+            };
+        }
+
+        const zikrId = String(input?.zikrId ?? "").trim();
+
+        if (!zikrId) {
+            return {
+                success: false,
+                error: "Identifiant du Zikr manquant.",
+            };
+        }
+
+        const audioError = validateAudio(input.audio);
+
+        if (audioError) {
+            return {
+                success: false,
+                error: audioError,
+            };
+        }
+
+        if (input.photo) {
+            const photoError = validatePhoto(input.photo);
+
+            if (photoError) {
+                return {
+                    success: false,
+                    error: photoError,
+                };
+            }
+        }
+
+        // Vérifier que la publication appartient à l'utilisateur.
+        const { data: zikr, error: zikrError } = await supabase
+            .from("zikr")
+            .select("id, author_id, is_published")
+            .eq("id", zikrId)
+            .eq("author_id", user.id)
+            .maybeSingle();
+
+        if (zikrError || !zikr) {
+            return {
+                success: false,
+                error: "Cette publication est introuvable.",
+            };
+        }
+
+        if (zikr.is_published) {
+            return {
+                success: false,
+                error: "Cette publication a déjà été finalisée.",
+            };
+        }
+
+        // Vérification réelle du transfert audio.
+        const audioExists = await verifyUploadedFile(
+            user.id,
+            zikrId,
+            input.audio
         );
 
-        const { error: audioError } = await supabase.storage
-            .from(BUCKET)
-            .upload(audioPath, normalizedAudio, {
-                contentType: audioType,
-                upsert: false,
-                cacheControl: "3600",
-            });
+        if (!audioExists) {
+            return {
+                success: false,
+                error: "Le fichier audio n'a pas été correctement transféré.",
+            };
+        }
 
-        if (audioError) throw audioError;
+        // Vérification réelle de la photo.
+        if (input.photo) {
+            const photoExists = await verifyUploadedFile(
+                user.id,
+                zikrId,
+                input.photo
+            );
 
-        uploadedPaths.push(audioPath);
+            if (!photoExists) {
+                return {
+                    success: false,
+                    error: "La photo n'a pas été correctement transférée.",
+                };
+            }
+        }
 
         const audioUrl = supabase.storage
             .from(BUCKET)
-            .getPublicUrl(audioPath).data.publicUrl;
+            .getPublicUrl(input.audio.path)
+            .data.publicUrl;
 
         const mediaRecords = [
             {
-                zikr_id: zikr.id,
+                zikr_id: zikrId,
                 media_type: "audio",
-                file_name: audio.name,
+                file_name: input.audio.name,
                 file_url: audioUrl,
-                file_path: audioPath,
-                file_size: audio.size,
+                file_path: input.audio.path,
+                file_size: input.audio.size,
             },
         ];
 
-        if (photoFile && photoType) {
-            const photoExtension = extensionOf(photoFile.name);
-
-            const photoPath =
-                `${user.id}/${zikr.id}/${crypto.randomUUID()}.${photoExtension}`;
-
-            const normalizedPhoto = new File(
-                [photoFile],
-                photoFile.name,
-                { type: photoType }
-            );
-
-            const { error: photoError } = await supabase.storage
-                .from(BUCKET)
-                .upload(photoPath, normalizedPhoto, {
-                    contentType: photoType,
-                    upsert: false,
-                    cacheControl: "3600",
-                });
-
-            if (photoError) throw photoError;
-
-            uploadedPaths.push(photoPath);
-
+        if (input.photo) {
             const photoUrl = supabase.storage
                 .from(BUCKET)
-                .getPublicUrl(photoPath).data.publicUrl;
+                .getPublicUrl(input.photo.path)
+                .data.publicUrl;
 
             mediaRecords.push({
-                zikr_id: zikr.id,
+                zikr_id: zikrId,
                 media_type: "image",
-                file_name: photoFile.name,
+                file_name: input.photo.name,
                 file_url: photoUrl,
-                file_path: photoPath,
-                file_size: photoFile.size,
+                file_path: input.photo.path,
+                file_size: input.photo.size,
             });
         }
 
+        // Enregistrement des médias.
         const { error: mediaError } = await supabase
             .from("zikr_media")
             .insert(mediaRecords);
 
-        if (mediaError) throw mediaError;
+        if (mediaError) {
+            console.error("Enregistrement médias Zikr :", mediaError);
 
-    } catch (error) {
-        console.error("Publication Zikr :", error);
+            return {
+                success: false,
+                error: "Impossible d'enregistrer les fichiers associés.",
+            };
+        }
 
-        await removeFiles(uploadedPaths);
-
-        await supabase
+        // Publication définitive.
+        const { data: publishedZikr, error: publishError } = await supabase
             .from("zikr")
-            .delete()
-            .eq("id", zikr.id);
+            .update({
+                is_published: true,
+            })
+            .eq("id", zikrId)
+            .eq("author_id", user.id)
+            .eq("is_published", false)
+            .select("id")
+            .maybeSingle();
+
+        if (publishError || !publishedZikr) {
+            console.error("Finalisation Zikr :", publishError);
+
+            // Annuler les médias si la publication échoue.
+            await supabase
+                .from("zikr_media")
+                .delete()
+                .eq("zikr_id", zikrId);
+
+            return {
+                success: false,
+                error: "Impossible de finaliser la publication. Vérifiez les autorisations Supabase.",
+            };
+        }
+
+        revalidatePath("/zikr");
 
         return {
-            error: "La publication a échoué. Vérifiez vos fichiers et réessayez.",
+            success: true,
+            message: "Votre Zikr a été publié avec succès.",
+        };
+
+    } catch (error) {
+        console.error("finalizeZikrAction :", error);
+
+        return {
+            success: false,
+            error: "Une erreur est survenue pendant la finalisation.",
         };
     }
-
-    revalidatePath("/zikr");
-
-    return {
-        success: "Votre Zikr a été publié avec succès.",
-    };
 }
 
+/**
+ * ANNULATION
+ * Supprime une publication temporaire appartenant à l'utilisateur.
+ */
+export async function cancelZikrAction(
+    zikrId: string
+): Promise<{
+    success: boolean;
+    error?: string;
+}> {
+    try {
+        const { supabase, user } = await getCurrentUser();
+
+        if (!user) {
+            return {
+                success: false,
+                error: "Votre session a expiré.",
+            };
+        }
+
+        if (!zikrId) {
+            return {
+                success: false,
+                error: "Identifiant du Zikr manquant.",
+            };
+        }
+
+        const { data: zikr, error: zikrError } = await supabase
+            .from("zikr")
+            .select("id, author_id, is_published")
+            .eq("id", zikrId)
+            .eq("author_id", user.id)
+            .maybeSingle();
+
+        if (zikrError || !zikr) {
+            return {
+                success: false,
+                error: "Publication temporaire introuvable.",
+            };
+        }
+
+        if (zikr.is_published) {
+            return {
+                success: false,
+                error: "Cette publication est déjà publiée.",
+            };
+        }
+
+        // Récupérer les fichiers présents dans le dossier temporaire.
+        const { data: files, error: listError } = await supabase.storage
+            .from(BUCKET)
+            .list(`${user.id}/${zikrId}`, {
+                limit: 100,
+            });
+
+        if (listError) {
+            console.error("Liste des fichiers temporaires :", listError);
+        }
+
+        const paths = (files ?? []).map(
+            (file) => `${user.id}/${zikrId}/${file.name}`
+        );
+
+        // Supprimer la publication temporaire.
+        const { error: deleteError } = await supabase
+            .from("zikr")
+            .delete()
+            .eq("id", zikrId)
+            .eq("author_id", user.id)
+            .eq("is_published", false);
+
+        if (deleteError) {
+            console.error("Annulation Zikr :", deleteError);
+
+            return {
+                success: false,
+                error: "Impossible d'annuler cette publication.",
+            };
+        }
+
+        await removeFiles(paths);
+
+        revalidatePath("/zikr");
+
+        return {
+            success: true,
+        };
+
+    } catch (error) {
+        console.error("cancelZikrAction :", error);
+
+        return {
+            success: false,
+            error: "Une erreur est survenue pendant l'annulation.",
+        };
+    }
+}
+
+/**
+ * SUPPRESSION D'UN ZIKR PUBLIÉ
+ * Réservée à son auteur ou à un administrateur.
+ */
 export async function deleteZikrAction(
     _previousState: ZikrActionState,
     formData: FormData
@@ -297,13 +735,17 @@ export async function deleteZikrAction(
     } = await supabase.auth.getUser();
 
     if (!user) {
-        return { error: "Votre session a expiré." };
+        return {
+            error: "Votre session a expiré.",
+        };
     }
 
     const zikrId = String(formData.get("zikrId") ?? "").trim();
 
     if (!zikrId) {
-        return { error: "Identifiant du Zikr manquant." };
+        return {
+            error: "Identifiant du Zikr manquant.",
+        };
     }
 
     const { isAdmin } = await getAuthorization(user.id);
@@ -315,7 +757,9 @@ export async function deleteZikrAction(
         .maybeSingle();
 
     if (zikrError || !zikr) {
-        return { error: "Ce Zikr est introuvable." };
+        return {
+            error: "Ce Zikr est introuvable.",
+        };
     }
 
     if (!isAdmin && zikr.author_id !== user.id) {

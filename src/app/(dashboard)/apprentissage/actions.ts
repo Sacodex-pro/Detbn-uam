@@ -5,15 +5,6 @@ import { revalidatePath } from "next/cache";
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
-const ALLOWED_EXTENSIONS = [
-    "jpg", "jpeg", "png", "webp",
-    "mp3", "aac", "m4a", "mp4", "wav", "wave",
-    "ogg", "oga", "opus", "flac", "wma", "webm",
-    "3gp", "3gpp", "amr", "awb", "3g2",
-    "caf", "aif", "aiff",
-    "pdf",
-];
-
 const MIME_TYPES: Record<string, string> = {
     jpg: "image/jpeg",
     jpeg: "image/jpeg",
@@ -46,18 +37,40 @@ const MIME_TYPES: Record<string, string> = {
     pdf: "application/pdf",
 };
 
-type MediaRecord = {
-    dars_id: string;
-    media_type: string;
-    file_name: string;
-    file_url: string;
-    file_path: string;
-    file_size: number;
-};
+const IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp"];
+
+const AUDIO_EXTENSIONS = [
+    "mp3", "aac", "m4a", "mp4", "wav", "wave",
+    "ogg", "oga", "opus", "flac", "wma", "webm",
+    "3gp", "3gpp", "amr", "awb", "3g2",
+    "caf", "aif", "aiff",
+];
+
+const ALLOWED_EXTENSIONS = [
+    ...IMAGE_EXTENSIONS,
+    ...AUDIO_EXTENSIONS,
+    "pdf",
+];
 
 export type DeleteDarsState = {
     error?: string;
     success?: string;
+};
+
+export type DarsUploadFile = {
+    fileName: string;
+    filePath: string;
+    fileSize: number;
+};
+
+export type DarsActionResult = {
+    error?: string;
+    success?: string;
+};
+
+export type PrepareDarsResult = DarsActionResult & {
+    darsId?: string;
+    slug?: string;
 };
 
 function slugify(value: string) {
@@ -69,113 +82,113 @@ function slugify(value: string) {
         .replace(/^-|-$/g, "");
 }
 
-function getExtension(file: File) {
-    const name = file.name.toLowerCase();
-    const index = name.lastIndexOf(".");
+function getExtension(fileName: string) {
+    const index = fileName.lastIndexOf(".");
 
-    return index >= 0 ? name.slice(index + 1) : "";
+    return index >= 0
+        ? fileName.slice(index + 1).toLowerCase()
+        : "";
 }
 
-function isImageFile(file: File) {
-    return ["jpg", "jpeg", "png", "webp"].includes(getExtension(file));
-}
+function getMediaType(fileName: string) {
+    const extension = getExtension(fileName);
 
-function isAudioFile(file: File) {
-    return [
-        "mp3", "aac", "m4a", "mp4", "wav", "wave",
-        "ogg", "oga", "opus", "flac", "wma", "webm",
-        "3gp", "3gpp", "amr", "awb", "3g2",
-        "caf", "aif", "aiff",
-    ].includes(getExtension(file));
-}
-
-function isAllowedFile(file: File) {
-    const extension = getExtension(file);
-
-    if (!ALLOWED_EXTENSIONS.includes(extension)) {
-        return false;
+    if (IMAGE_EXTENSIONS.includes(extension)) {
+        return "image";
     }
 
-    const mime = file.type.toLowerCase();
-
-    if (!mime || mime === "application/octet-stream") {
-        return true;
+    if (AUDIO_EXTENSIONS.includes(extension)) {
+        return "audio";
     }
 
-    if (isImageFile(file)) {
-        return mime.startsWith("image/");
+    if (extension === "pdf") {
+        return "pdf";
     }
-
-    if (isAudioFile(file)) {
-        return (
-            mime.startsWith("audio/") ||
-            mime === "application/ogg" ||
-            mime === "application/octet-stream"
-        );
-    }
-
-    return extension === "pdf" && mime === "application/pdf";
-}
-
-function getMediaType(file: File) {
-    if (isImageFile(file)) return "image";
-    if (isAudioFile(file)) return "audio";
-    if (getExtension(file) === "pdf") return "pdf";
 
     return "document";
 }
 
-function getContentType(file: File): string {
-    const extension = getExtension(file);
+function isValidFileName(fileName: string) {
+    const extension = getExtension(fileName);
 
-    return MIME_TYPES[extension] || "application/octet-stream";
+    return (
+        fileName.length > 0 &&
+        fileName.length <= 255 &&
+        ALLOWED_EXTENSIONS.includes(extension)
+    );
 }
 
-/**
- * Nettoyage en cas d'échec de publication.
- */
-async function cleanupDars(
+function isValidStoragePath(
+    path: string,
+    userId: string,
+    darsId: string
+) {
+    return (
+        typeof path === "string" &&
+        path.startsWith(`${userId}/${darsId}/`) &&
+        path.length <= 500 &&
+        !path.includes("..")
+    );
+}
+
+async function checkPublishPermission(
     supabase: Awaited<ReturnType<typeof createClient>>,
-    darsId: string,
-    uploadedPaths: string[]
+    userId: string
 ) {
-    if (uploadedPaths.length > 0) {
-        const { error } = await supabase.storage
-            .from("apprentissage")
-            .remove(uploadedPaths);
+    const { data: member, error: memberError } = await supabase
+        .from("member_directory")
+        .select("membership_kind")
+        .eq("id", userId)
+        .maybeSingle();
 
-        if (error) {
-            console.error("Erreur nettoyage Storage :", error);
-        }
+    if (memberError) {
+        console.error("Erreur récupération membre :", memberError);
+
+        return {
+            allowed: false,
+            error: "Impossible de vérifier votre statut de membre.",
+        };
     }
 
-    const { error } = await supabase
-        .from("dars")
-        .delete()
-        .eq("id", darsId);
+    const { data: role, error: roleError } = await supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", userId)
+        .eq("role", "admin")
+        .maybeSingle();
 
-    if (error) {
-        console.error("Erreur suppression Dars :", error);
+    if (roleError) {
+        console.error("Erreur récupération rôle :", roleError);
+
+        return {
+            allowed: false,
+            error: "Impossible de vérifier vos autorisations.",
+        };
     }
+
+    const allowed =
+        member?.membership_kind === "membre" ||
+        member?.membership_kind === "ancien" ||
+        role?.role === "admin";
+
+    return {
+        allowed,
+        error: allowed
+            ? undefined
+            : "Votre statut ne vous permet pas de publier un Dars.",
+    };
 }
 
 /**
- * PUBLICATION D'UN DARS
+ * ÉTAPE 1 : création d'un brouillon non publié.
  */
-export async function createDarsAction(
-    _previousState: {
-        error?: string;
-        success?: string;
-    },
-    formData: FormData
-) {
-    let darsId: string | null = null;
-    let uploadedPaths: string[] = [];
-
+export async function prepareDarsAction(
+    titleValue: string,
+    descriptionValue: string
+): Promise<PrepareDarsResult> {
     try {
         const supabase = await createClient();
 
-        // 1. Authentification
         const {
             data: { user },
             error: authError,
@@ -187,56 +200,19 @@ export async function createDarsAction(
             };
         }
 
-        // 2. Vérification du membre
-        const { data: member, error: memberError } = await supabase
-            .from("member_directory")
-            .select("membership_kind")
-            .eq("id", user.id)
-            .maybeSingle();
+        const permission = await checkPublishPermission(
+            supabase,
+            user.id
+        );
 
-        if (memberError) {
-            console.error("Erreur récupération membre :", memberError);
-
+        if (!permission.allowed) {
             return {
-                error: "Impossible de vérifier votre statut de membre.",
+                error: permission.error,
             };
         }
 
-        // 3. Vérification administrateur
-        const { data: role, error: roleError } = await supabase
-            .from("user_roles")
-            .select("role")
-            .eq("user_id", user.id)
-            .eq("role", "admin")
-            .maybeSingle();
-
-        if (roleError) {
-            console.error("Erreur récupération rôle :", roleError);
-
-            return {
-                error: "Impossible de vérifier vos autorisations.",
-            };
-        }
-
-        const isAdmin = role?.role === "admin";
-
-        const canPublish =
-            member?.membership_kind === "membre" ||
-            member?.membership_kind === "ancien" ||
-            isAdmin;
-
-        if (!canPublish) {
-            return {
-                error: "Votre statut ne vous permet pas de publier un Dars.",
-            };
-        }
-
-        // 4. Informations du Dars
-        const title = String(formData.get("title") ?? "").trim();
-
-        const description = String(
-            formData.get("description") ?? ""
-        ).trim();
+        const title = String(titleValue ?? "").trim();
+        const description = String(descriptionValue ?? "").trim();
 
         if (title.length < 3 || title.length > 150) {
             return {
@@ -250,31 +226,8 @@ export async function createDarsAction(
             };
         }
 
-        // 5. Récupération des fichiers
-        const files = formData
-            .getAll("media")
-            .filter(
-                (item): item is File =>
-                    item instanceof File && item.size > 0
-            );
-
-        // 6. Validation
-        for (const file of files) {
-            if (!isAllowedFile(file)) {
-                return {
-                    error: `Le format du fichier ${file.name} n'est pas autorisé.`,
-                };
-            }
-
-            if (file.size > MAX_FILE_SIZE) {
-                return {
-                    error: `${file.name} dépasse la limite de 100 Mo.`,
-                };
-            }
-        }
-
-        // 7. Création du Dars
-        const slug = `${slugify(title)}-${crypto.randomUUID().slice(0, 8)}`;
+        const slug =
+            `${slugify(title)}-${crypto.randomUUID().slice(0, 8)}`;
 
         const { data: dars, error: insertError } = await supabase
             .from("dars")
@@ -284,98 +237,192 @@ export async function createDarsAction(
                 description: description || null,
                 excerpt: description || "",
                 author_id: user.id,
-                is_published: true,
-                published_at: new Date().toISOString(),
+                is_published: false,
+                published_at: null,
             })
-            .select("id")
+            .select("id, slug")
             .single();
 
         if (insertError || !dars) {
-            console.error("Erreur création Dars :", insertError);
+            console.error("Erreur création brouillon Dars :", insertError);
 
             return {
-                error: "Impossible de publier le Dars. Vérifiez les autorisations.",
+                error: "Impossible de préparer la publication du Dars.",
             };
         }
 
-        darsId = dars.id;
+        return {
+            success: "Brouillon créé.",
+            darsId: dars.id,
+            slug: dars.slug,
+        };
+    } catch (error) {
+        console.error("Erreur préparation Dars :", error);
 
-        // 8. Préparation des médias
-        const mediaRecords: MediaRecord[] = [];
+        return {
+            error: "Une erreur est survenue pendant la préparation du Dars.",
+        };
+    }
+}
+
+/**
+ * ÉTAPE 2 : vérification des fichiers et publication du Dars.
+ */
+export async function finalizeDarsAction(
+    darsIdValue: string,
+    uploadedFiles: DarsUploadFile[]
+): Promise<DarsActionResult> {
+    try {
+        const supabase = await createClient();
+
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
+
+        if (authError || !user) {
+            return {
+                error: "Votre session a expiré. Reconnectez-vous.",
+            };
+        }
+
+        const permission = await checkPublishPermission(
+            supabase,
+            user.id
+        );
+
+        if (!permission.allowed) {
+            return {
+                error: permission.error,
+            };
+        }
+
+        const darsId = String(darsIdValue ?? "").trim();
+
+        if (!darsId) {
+            return {
+                error: "Identifiant du Dars manquant.",
+            };
+        }
+
+        if (!Array.isArray(uploadedFiles) || uploadedFiles.length > 100) {
+            return {
+                error: "La liste des fichiers est invalide.",
+            };
+        }
+
+        const { data: dars, error: darsError } = await supabase
+            .from("dars")
+            .select("id, slug, author_id, is_published")
+            .eq("id", darsId)
+            .eq("author_id", user.id)
+            .maybeSingle();
+
+        if (darsError || !dars) {
+            console.error("Brouillon Dars introuvable :", darsError);
+
+            return {
+                error: "Le brouillon est introuvable ou inaccessible.",
+            };
+        }
+
+        if (dars.is_published) {
+            return {
+                error: "Ce Dars a déjà été publié.",
+            };
+        }
+
+        const seenPaths = new Set<string>();
+
+        const mediaRecords = [];
 
         let firstImagePath: string | null = null;
 
-        // 9. Upload des fichiers
-        for (const file of files) {
-            const extension = getExtension(file);
-
-            const filePath =
-                `${user.id}/${dars.id}/${crypto.randomUUID()}.${extension}`;
-
-            const contentType = getContentType(file);
-
-            const normalizedFile = file.slice(
-                0,
-                file.size,
-                contentType
-            );
-
-            console.log("Upload média :", {
-                name: file.name,
-                originalMime: file.type,
-                normalizedMime: normalizedFile.type,
-                extension,
-            });
-
-            const { error: uploadError } = await supabase.storage
-                .from("apprentissage")
-                .upload(filePath, normalizedFile, {
-                    contentType,
-                    upsert: false,
-                });
-
-            if (uploadError) {
-                console.error(
-                    `Erreur upload ${file.name} :`,
-                    uploadError
-                );
-
-                await cleanupDars(
-                    supabase,
-                    dars.id,
-                    uploadedPaths
-                );
-
-                darsId = null;
-
+        for (const file of uploadedFiles) {
+            if (
+                !file ||
+                typeof file.fileName !== "string" ||
+                typeof file.filePath !== "string" ||
+                typeof file.fileSize !== "number"
+            ) {
                 return {
-                    error: `Échec de l'envoi de ${file.name}. Type MIME utilisé : ${contentType}. Vérifiez les types autorisés dans Supabase Storage.`,
+                    error: "Les informations d'un fichier sont invalides.",
                 };
             }
 
-            uploadedPaths.push(filePath);
+            if (!isValidFileName(file.fileName)) {
+                return {
+                    error: `Le format de ${file.fileName} n'est pas autorisé.`,
+                };
+            }
+
+            if (
+                !Number.isFinite(file.fileSize) ||
+                file.fileSize <= 0 ||
+                file.fileSize > MAX_FILE_SIZE
+            ) {
+                return {
+                    error: `${file.fileName} dépasse la limite de 100 Mo ou possède une taille invalide.`,
+                };
+            }
+
+            if (
+                !isValidStoragePath(
+                    file.filePath,
+                    user.id,
+                    darsId
+                )
+            ) {
+                return {
+                    error: "Le chemin d'un fichier est invalide.",
+                };
+            }
+
+            if (seenPaths.has(file.filePath)) {
+                return {
+                    error: "Un même fichier apparaît plusieurs fois.",
+                };
+            }
+
+            seenPaths.add(file.filePath);
+
+            const { data: storedFile, error: storageError } =
+                await supabase.storage
+                    .from("apprentissage")
+                    .info(file.filePath);
+
+            if (storageError || !storedFile) {
+                console.error(
+                    "Fichier introuvable dans Storage :",
+                    file.filePath,
+                    storageError
+                );
+
+                return {
+                    error: `Le fichier ${file.fileName} n'a pas été correctement envoyé.`,
+                };
+            }
+
+            const mediaType = getMediaType(file.fileName);
+
+            if (mediaType === "image" && !firstImagePath) {
+                firstImagePath = file.filePath;
+            }
 
             const { data: publicUrl } = supabase.storage
                 .from("apprentissage")
-                .getPublicUrl(filePath);
-
-            const mediaType = getMediaType(file);
-
-            if (mediaType === "image" && !firstImagePath) {
-                firstImagePath = filePath;
-            }
+                .getPublicUrl(file.filePath);
 
             mediaRecords.push({
-                dars_id: dars.id,
+                dars_id: darsId,
                 media_type: mediaType,
-                file_name: file.name,
+                file_name: file.fileName,
                 file_url: publicUrl.publicUrl,
-                file_path: filePath,
-                file_size: file.size,
+                file_path: file.filePath,
+                file_size: file.fileSize,
             });
         }
 
-        // 10. Enregistrement des médias
         if (mediaRecords.length > 0) {
             const { error: mediaError } = await supabase
                 .from("dars_media")
@@ -384,61 +431,142 @@ export async function createDarsAction(
             if (mediaError) {
                 console.error("Erreur enregistrement médias :", mediaError);
 
-                await cleanupDars(
-                    supabase,
-                    dars.id,
-                    uploadedPaths
-                );
-
-                darsId = null;
-
                 return {
                     error: "Impossible d'enregistrer les pièces jointes.",
                 };
             }
         }
 
-        // 11. Image de couverture
-        if (firstImagePath) {
-            const { error: coverError } = await supabase
-                .from("dars")
-                .update({
-                    cover_image_path: firstImagePath,
-                })
-                .eq("id", dars.id);
+        const updateData: Record<string, unknown> = {
+            is_published: true,
+            published_at: new Date().toISOString(),
+        };
 
-            if (coverError) {
-                console.error("Erreur image de couverture :", coverError);
-            }
+        if (firstImagePath) {
+            updateData.cover_image_path = firstImagePath;
         }
 
-        // 12. Actualisation
+        const { error: publishError } = await supabase
+            .from("dars")
+            .update(updateData)
+            .eq("id", darsId)
+            .eq("author_id", user.id)
+            .eq("is_published", false);
+
+        if (publishError) {
+            console.error("Erreur publication Dars :", publishError);
+
+            return {
+                error: "Les fichiers ont été envoyés, mais la publication a échoué.",
+            };
+        }
+
         revalidatePath("/apprentissage");
-        revalidatePath(`/apprentissage/${slug}`);
+        revalidatePath(`/apprentissage/${dars.slug}`);
 
         return {
             success: "Votre Dars a été publié avec succès !",
         };
-
     } catch (error) {
-        console.error("Erreur inattendue publication Dars :", error);
-
-        if (darsId) {
-            try {
-                const supabase = await createClient();
-
-                await cleanupDars(
-                    supabase,
-                    darsId,
-                    uploadedPaths
-                );
-            } catch (cleanupError) {
-                console.error("Erreur nettoyage final :", cleanupError);
-            }
-        }
+        console.error("Erreur finalisation Dars :", error);
 
         return {
             error: "Une erreur inattendue est survenue pendant la publication.",
+        };
+    }
+}
+
+/**
+ * ÉTAPE 3 : annulation et nettoyage du brouillon.
+ */
+export async function cancelDarsAction(
+    darsIdValue: string,
+    uploadedPathsValue: string[]
+): Promise<DarsActionResult> {
+    try {
+        const supabase = await createClient();
+
+        const {
+            data: { user },
+            error: authError,
+        } = await supabase.auth.getUser();
+
+        if (authError || !user) {
+            return {
+                error: "Vous devez être connecté pour annuler cette opération.",
+            };
+        }
+
+        const darsId = String(darsIdValue ?? "").trim();
+
+        if (!darsId) {
+            return {
+                error: "Identifiant du Dars manquant.",
+            };
+        }
+
+        const { data: dars, error: darsError } = await supabase
+            .from("dars")
+            .select("id, author_id, is_published")
+            .eq("id", darsId)
+            .eq("author_id", user.id)
+            .maybeSingle();
+
+        if (darsError || !dars) {
+            return {
+                error: "Le brouillon à annuler est introuvable.",
+            };
+        }
+
+        if (dars.is_published) {
+            return {
+                error: "Ce Dars est déjà publié et ne peut pas être annulé.",
+            };
+        }
+
+        const paths = Array.isArray(uploadedPathsValue)
+            ? uploadedPathsValue.filter(
+                (path): path is string =>
+                    typeof path === "string" &&
+                    isValidStoragePath(path, user.id, darsId)
+            )
+            : [];
+
+        if (paths.length > 0) {
+            const { error: removeError } = await supabase.storage
+                .from("apprentissage")
+                .remove([...new Set(paths)]);
+
+            if (removeError) {
+                console.error("Erreur nettoyage fichiers Dars :", removeError);
+            }
+        }
+
+        const { error: deleteError } = await supabase
+            .from("dars")
+            .delete()
+            .eq("id", darsId)
+            .eq("author_id", user.id)
+            .eq("is_published", false);
+
+        if (deleteError) {
+            console.error("Erreur suppression brouillon Dars :", deleteError);
+
+            return {
+                error: "Impossible de supprimer le brouillon.",
+            };
+        }
+
+        revalidatePath("/apprentissage");
+
+        return {
+            success: "Publication annulée.",
+        };
+    } catch (error) {
+        console.error("Erreur annulation Dars :", error);
+
+        return {
+            error: "Une erreur est survenue pendant l'annulation.",
         };
     }
 }
@@ -454,7 +582,6 @@ export async function deleteDarsAction(
     try {
         const supabase = await createClient();
 
-        // 1. Vérification de la session
         const {
             data: { user },
             error: authError,
@@ -474,7 +601,6 @@ export async function deleteDarsAction(
             };
         }
 
-        // 2. Vérification du rôle administrateur
         const { data: role, error: roleError } = await supabase
             .from("user_roles")
             .select("role")
@@ -492,7 +618,6 @@ export async function deleteDarsAction(
 
         const isAdmin = role?.role === "admin";
 
-        // 3. Récupération du Dars
         const { data: dars, error: darsError } = await supabase
             .from("dars")
             .select("id, slug, author_id")
@@ -507,14 +632,12 @@ export async function deleteDarsAction(
             };
         }
 
-        // 4. Contrôle des autorisations
         if (!isAdmin && dars.author_id !== user.id) {
             return {
                 error: "Vous n'avez pas l'autorisation de supprimer ce Dars.",
             };
         }
 
-        // 5. Récupération des fichiers associés
         const { data: media, error: mediaError } = await supabase
             .from("dars_media")
             .select("file_path")
@@ -532,8 +655,6 @@ export async function deleteDarsAction(
             .map((item) => item.file_path)
             .filter((path): path is string => Boolean(path));
 
-        // 6. Suppression du Dars dans la base de données.
-        // La relation dars_media doit être configurée avec ON DELETE CASCADE.
         const { data: deletedDars, error: deleteError } = await supabase
             .from("dars")
             .delete()
@@ -549,7 +670,6 @@ export async function deleteDarsAction(
             };
         }
 
-        // 7. Suppression des fichiers Storage
         if (filePaths.length > 0) {
             const { error: storageError } = await supabase.storage
                 .from("apprentissage")
@@ -569,14 +689,12 @@ export async function deleteDarsAction(
             }
         }
 
-        // 8. Actualisation
         revalidatePath("/apprentissage");
         revalidatePath(`/apprentissage/${dars.slug}`);
 
         return {
             success: "Le Dars et ses fichiers ont été supprimés avec succès.",
         };
-
     } catch (error) {
         console.error("Erreur inattendue suppression Dars :", error);
 
